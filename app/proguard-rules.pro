@@ -61,6 +61,17 @@
     @com.google.gson.annotations.SerializedName <fields>;
 }
 
+# ---------- ONNX Runtime（OrtLoader 反射接管 init） ----------
+# .so 按需下载后由 OrtLoader 反射补完 OnnxRuntime.init()（Android 分支硬编码 System.loadLibrary，
+# 下载目录不在搜索路径）；反射目标成员与类名必须固化，native 方法名须保留供 JNI 注册。
+-keep class ai.onnxruntime.OnnxRuntime {
+    private static <fields>;
+    private static <methods>;
+}
+-keepclasseswithmembernames class ai.onnxruntime.** {
+    native <methods>;
+}
+
 # ---------- OkHttp / Okio ----------
 -dontwarn okhttp3.internal.platform.**
 -dontwarn org.conscrypt.**

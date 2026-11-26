@@ -476,6 +476,7 @@
     <string name="captcha_suspend_title">Captcha verification required</string>
     <string name="captcha_suspend_content">Waiting for verification, tap to continue: %s</string>
     <string name="captcha_challenge_failed">Could not obtain a captcha challenge, please try again later</string>
+    <string name="captcha_auto_solving">Auto-solving captcha, please wait…</string>
     <string name="geetest_ui_init_failed">Failed to load the captcha widget. Please retry, and update the app if it keeps failing</string>
 
     <!-- Task executor -->
@@ -639,6 +640,7 @@
     <string name="auto_captcha_up_to_date_fmt">%1$s up to date</string>
     <string name="auto_captcha_assets_partial_fmt">%1$s installed (native lib missing, update manifest)</string>
     <string name="auto_captcha_assets_missing">Not installed (download required)</string>
+    <string name="auto_captcha_assets_outdated">Solver assets outdated — tap Update to re-download before auto-solve can work</string>
     <string name="auto_captcha_assets_failed">Install failed, previous version kept</string>
     <string name="auto_captcha_download">Download / update solver assets</string>
     <string name="auto_captcha_cancel">Cancel download</string>

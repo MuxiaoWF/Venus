@@ -26,6 +26,7 @@ fun AutoCaptchaSettingPane(
     enabled: Boolean,
     assetsReady: Boolean,
     assetsVersion: String,
+    assetsOutdated: Boolean,
     installBusy: Boolean,
     progressStatus: String,
     progressPercent: Int,
@@ -53,6 +54,14 @@ fun AutoCaptchaSettingPane(
             label = stringResource(R.string.auto_captcha_assets_state),
             value = assetsVersion,
         )
+        if (assetsOutdated && !installBusy) {
+            Text(
+                text = stringResource(R.string.auto_captcha_assets_outdated),
+                style = textStyles.labelMedium,
+                color = colorResource(R.color.status_warning),
+                modifier = Modifier.padding(top = dimensionResource(R.dimen.space_1)),
+            )
+        }
         if (installBusy) {
             Spacer(Modifier.height(dimensionResource(R.dimen.space_2)))
             Column(Modifier.fillMaxWidth()) {
@@ -97,6 +106,7 @@ class AutoCaptchaSettingPaneView {
     private val enabledState = mutableStateOf(false)
     private val assetsReadyState = mutableStateOf(false)
     private val assetsVersionState = mutableStateOf("")
+    private val assetsOutdatedState = mutableStateOf(false)
     private val installBusyState = mutableStateOf(false)
     private val progressStatusState = mutableStateOf("")
     private val progressPercentState = mutableIntStateOf(-1)
@@ -112,6 +122,7 @@ class AutoCaptchaSettingPaneView {
                 enabled = enabledState.value,
                 assetsReady = assetsReadyState.value,
                 assetsVersion = assetsVersionState.value,
+                assetsOutdated = assetsOutdatedState.value,
                 installBusy = installBusyState.value,
                 progressStatus = progressStatusState.value,
                 progressPercent = progressPercentState.intValue,
@@ -134,6 +145,11 @@ class AutoCaptchaSettingPaneView {
     /** 组件状态摘要（未安装 / vX 已安装 / 缺 native 库 / 安装失败…）。 */
     fun setAssetsVersion(value: String) {
         assetsVersionState.value = value
+    }
+
+    /** 已装版本 ≠ 清单版本：提示更新，否则自动打码会静默失效。 */
+    fun setAssetsOutdated(outdated: Boolean) {
+        assetsOutdatedState.value = outdated
     }
 
     fun setInstallBusy(busy: Boolean) {
@@ -170,6 +186,7 @@ private fun AutoCaptchaSettingPanePreview() {
             enabled = true,
             assetsReady = true,
             assetsVersion = "v1 已安装",
+            assetsOutdated = false,
             installBusy = false,
             progressStatus = "",
             progressPercent = -1,

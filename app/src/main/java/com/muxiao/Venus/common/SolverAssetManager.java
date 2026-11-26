@@ -43,9 +43,9 @@ public final class SolverAssetManager {
     public static final int STAGE_INSTALL = 3;
     public static final int STAGE_DONE = 4;
 
-    /** 内置兜底清单：远端不可达时使用，开箱即可完整安装。 */
+    /** 内置兜底清单：远端不可达时使用，开箱即可完整安装。AAR 版本必须与 APK 内 Java 绑定一致（JNI API 耦合）。 */
     private static final String BUILT_IN_MANIFEST =
-            "{\"version\":3,\"files\":["
+            "{\"version\":4,\"files\":["
                     + "{\"name\":\"nine_resnet18.onnx\","
                     + "\"url\":\"https://hf-mirror.com/Yiffyi/resnet-geetest-v3-nine-pic/resolve/main/model.onnx\","
                     + "\"sha256\":\"5ee79f693144a2c66bfd08fe4bb0c1e71bda04522c6a2cb68c6c0bedb13aa1c2\",\"abi\":null},"
@@ -54,8 +54,8 @@ public final class SolverAssetManager {
                     + "\"sha256\":\"a2b374a328ce95965f4f4b6611aaf97859686c12ae2aff3f97a7abacb05ef408\","
                     + "\"abi\":null,\"extract\":\"hints\"},"
                     + "{\"name\":\"onnxruntime-android.aar\","
-                    + "\"url\":\"https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar\","
-                    + "\"sha256\":\"04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2\","
+                    + "\"url\":\"https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.32.0/onnxruntime-android-1.32.0.aar\","
+                    + "\"sha256\":\"8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628\","
                     + "\"abi\":null,\"extractAar\":true}"
                     + "]}";
 
@@ -69,6 +69,42 @@ public final class SolverAssetManager {
 
     public String installedVersion() {
         return repo.get(Constants.Prefs.SOLVER_ASSETS_VERSION, "0");
+    }
+
+    /** 清单版本缓存：设置页过期提示与安装共用，避免重复网络探测。 */
+    private static volatile Integer cachedManifestVersion;
+
+    /** 三源清单依次拉取（fastTimeout 快速失败），全挂回落内置清单。 */
+    private static JsonObject fetchManifest() {
+        Exception last = null;
+        for (String url : new String[]{Constants.Urls.SOLVER_MANIFEST_URL,
+                Constants.Urls.SOLVER_MANIFEST_URL_FALLBACK,
+                Constants.Urls.SOLVER_MANIFEST_URL_FALLBACK2}) {
+            try {
+                return JsonParser.parseString(sendGetRequest(url, null, null, true)).getAsJsonObject();
+            } catch (Exception e) {
+                Logger.debug(TAG_LOG, "manifest source failed: " + url
+                        + " (" + tools.describeError(e) + ")");
+                last = e;
+            }
+        }
+        Logger.debug(TAG_LOG, "all manifest sources unreachable, use built-in: "
+                + tools.describeError(last));
+        return JsonParser.parseString(BUILT_IN_MANIFEST).getAsJsonObject();
+    }
+
+    /** 清单版本号（三源探测 + 内置兜底），探测失败返回 -1。后台线程调用。 */
+    public int manifestVersion() {
+        Integer cached = cachedManifestVersion;
+        if (cached != null) return cached;
+        try {
+            int version = fetchManifest().get("version").getAsInt();
+            cachedManifestVersion = version;
+            return version;
+        } catch (Exception e) {
+            Logger.debug(TAG_LOG, "manifestVersion failed: " + tools.describeError(e));
+            return -1;
+        }
     }
 
     public void uninstall() {
@@ -128,14 +164,8 @@ public final class SolverAssetManager {
         checkCancelled();
 
         notify(listener, STAGE_FETCH_MANIFEST, "fetching manifest", -1);
-        JsonObject manifest;
-        try {
-            String manifestJson = sendGetRequest(Constants.Urls.SOLVER_MANIFEST_URL, null, null);
-            manifest = JsonParser.parseString(manifestJson).getAsJsonObject();
-        } catch (Exception e) {
-            Logger.debug(TAG_LOG, "remote manifest unreachable, using built-in: " + e);
-            manifest = JsonParser.parseString(BUILT_IN_MANIFEST).getAsJsonObject();
-        }
+        JsonObject manifest = fetchManifest();
+        cachedManifestVersion = manifest.has("version") ? manifest.get("version").getAsInt() : null;
         int version = manifest.has("version") ? manifest.get("version").getAsInt() : 0;
         JsonArray files = manifest.has("files") ? manifest.getAsJsonArray("files") : null;
         if (version <= 0 || files == null || files.isEmpty())

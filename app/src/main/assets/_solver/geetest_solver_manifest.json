@@ -1,0 +1,25 @@
+{
+  "version": 4,
+  "files": [
+    {
+      "name": "nine_resnet18.onnx",
+      "url": "https://hf-mirror.com/Yiffyi/resnet-geetest-v3-nine-pic/resolve/main/model.onnx",
+      "sha256": "5ee79f693144a2c66bfd08fe4bb0c1e71bda04522c6a2cb68c6c0bedb13aa1c2",
+      "abi": null
+    },
+    {
+      "name": "nine_hints.tar.gz",
+      "url": "https://hf-mirror.com/datasets/Yiffyi/dataset-geetest-v3-nine-pic/resolve/main/only-hints.tar.gz",
+      "sha256": "a2b374a328ce95965f4f4b6611aaf97859686c12ae2aff3f97a7abacb05ef408",
+      "abi": null,
+      "extract": "hints"
+    },
+    {
+      "name": "onnxruntime-android.aar",
+      "url": "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.32.0/onnxruntime-android-1.32.0.aar",
+      "sha256": "8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628",
+      "abi": null,
+      "extractAar": true
+    }
+  ]
+}

@@ -617,6 +617,13 @@ public class HomeFragment implements PageController {
      * 再漂移一次——否则 pending 读的是 A，验证 UI 和续跑却按 B 走。
      */
     public void performBackgroundCaptchaVerificationFor(String targetUser) {
+        performBackgroundCaptchaVerificationFor(targetUser, false);
+    }
+
+    /**
+     * @param skipAutoSolve true = 跳过自动求解直接弹人工框（自动求解刚失败后的回落，防止循环求解）
+     */
+    private void performBackgroundCaptchaVerificationFor(String targetUser, boolean skipAutoSolve) {
         // 读目标账号自己的 pending
         // 主线程同步读缓存（ConfigRepository 是热读门面，不碰磁盘），用 challenge 判重：
         // 同一份 challenge 的重复触发才拦，换了 challenge 一律放行
@@ -641,6 +648,43 @@ public class HomeFragment implements PageController {
                 finishQueuedCaptcha(viewingUser);
                 return;
             }
+        }
+        // 自动打码优先：开关开启且有待验证请求时先本地求解，全程无需弹框与用户参与，失败才落人工框。
+        if (!skipAutoSolve && current != null && AutoCaptchaSolver.isEnabled(activity)) {
+            if (AutoCaptchaSolver.isSolving(viewingUser)) {
+                // 挂起流程的求解在途：避让，不抢同一份 challenge（成功会自动续跑，失败后可再点重试）
+                tools.showCustomSnackbar(screenView, activity,
+                        activity.getString(R.string.captcha_auto_solving));
+                return;
+            }
+            captchaInProgress = true;
+            captchaInFlightChallenge = current.challenge;
+            captchaStartedAt = System.currentTimeMillis();
+            AppExecutors.get().execute(() -> {
+                AutoCaptchaSolver.SolveOutcome outcome =
+                        AutoCaptchaSolver.attempt(activity, viewingUser, new Notification(activity));
+                Logger.debug("VenusCaptcha", "auto-solve on trigger " + outcome + ": " + viewingUser);
+                runOnUi(() -> {
+                    finishCaptchaAttempt();
+                    if (outcome == AutoCaptchaSolver.SolveOutcome.SOLVED) {
+                        // 自动求解已排续跑：刷列表即可，人工框不必出现
+                        viewModel.refreshTaskItems();
+                        refreshAggregate();
+                        finishQueuedCaptcha(viewingUser);
+                    } else if (outcome == AutoCaptchaSolver.SolveOutcome.FAILED) {
+                        // 求解已消费原 challenge：刷新后再落人工，否则 SDK 复用旧 challenge 报网络错误
+                        CaptchaSuspension.refreshPendingChallenge(activity, viewingUser);
+                        performBackgroundCaptchaVerificationFor(viewingUser, true);
+                    } else if (outcome == AutoCaptchaSolver.SolveOutcome.IN_FLIGHT) {
+                        tools.showCustomSnackbar(screenView, activity,
+                                activity.getString(R.string.captcha_auto_solving));
+                    } else {
+                        // SKIPPED（开关刚关 / 无组件 / pending 已被并发清掉）：challenge 未被动过，直接落人工
+                        performBackgroundCaptchaVerificationFor(viewingUser, true);
+                    }
+                });
+            });
+            return;
         }
         String challengeKey = current != null ? current.challenge : null;
         boolean sameChallenge = challengeKey != null && challengeKey.equals(captchaInFlightChallenge);

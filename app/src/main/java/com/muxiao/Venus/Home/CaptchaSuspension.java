@@ -58,9 +58,12 @@ public final class CaptchaSuspension {
 
         CaptchaStore.savePending(context, userId, taskIds, challenge[0], challenge[1], headers);
 
-        if (AutoCaptchaSolver.autoSolve(context, userId, notification)) {
-            return true;
-        }
+        // 自动打码：成功即静默接管（不发广播、不发通知，验证全程无需用户参与）。
+        // 失败时求解流程已在极验侧消费原 challenge，人工复用会取不到图（SDK 报网络错误）——
+        // 先换一份新挑战再落到人工路径。
+        AutoCaptchaSolver.SolveOutcome outcome = AutoCaptchaSolver.attempt(context, userId, notification);
+        if (outcome == AutoCaptchaSolver.SolveOutcome.SOLVED) return true;
+        if (outcome == AutoCaptchaSolver.SolveOutcome.FAILED) refreshPendingChallenge(context, userId);
 
         // 应用此刻可能就在前台（后台服务在跑、用户正开着首页）：广播让它立刻弹验证，
         // 不必等下一次 onResume。不在前台时这条广播无人接收，通知仍是入口。
@@ -81,5 +84,30 @@ public final class CaptchaSuspension {
                     userId);
         }
         return true;
+    }
+
+    /**
+     * 刷新挂起账号的 challenge（重新取一次 API1 并覆盖 pending）。
+     *
+     * <p>供自动打码失败后回人工前调用：原 challenge 已被求解流程在极验侧消费，人工复用会失败。
+     * 刷新失败（网络抖动）时保留旧 pending，人工路径自行兜底。
+     */
+    public static void refreshPendingChallenge(Context context, String userId) {
+        CaptchaStore.Pending pending = CaptchaStore.getPending(context, userId);
+        if (pending == null) return;
+        boolean oversea = new com.muxiao.Venus.User.UserManager(context).isOversea(userId);
+        String[] fresh;
+        try {
+            fresh = Geetest.requestChallenge(pending.headers, oversea);
+        } catch (RuntimeException e) {
+            Logger.debug("VenusCaptcha", "refreshPendingChallenge: API1 threw, keep old pending for " + userId);
+            return;
+        }
+        if (fresh == null) {
+            Logger.debug("VenusCaptcha", "refreshPendingChallenge: API1 failed, keep old pending for " + userId);
+            return;
+        }
+        CaptchaStore.savePending(context, userId, pending.taskIds(), fresh[0], fresh[1], pending.headers);
+        Logger.debug("VenusCaptcha", "refreshPendingChallenge: new challenge for " + userId);
     }
 }

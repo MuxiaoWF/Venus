@@ -1330,7 +1330,7 @@ public class SettingsFragment implements PageController {
                 AutoCaptchaSolver.isEnabled(activity) ? R.string.value_on : R.string.value_off));
     }
 
-    /** 识别组件状态摘要（抽屉内 KV 行）。 */
+    /** 识别组件状态摘要（抽屉内 KV 行）+ 过期探测（网络，异步）。 */
     private void updateAutoCaptchaAssetsValue() {
         if (autoCaptchaPane == null) return;
         SolverAssetManager manager = new SolverAssetManager(activity);
@@ -1347,6 +1347,20 @@ public class SettingsFragment implements PageController {
             value = activity.getString(R.string.auto_captcha_assets_missing);
         }
         autoCaptchaPane.setAssetsVersion(value);
+        // 已装版本 ≠ 清单版本 → 组件过期（本地文件仍在但 ORT 版本不匹配，自动打码会静默失效）。
+        // 清单版本探测走网络，放后台；结果只在面板仍打开时生效。
+        if (installed) {
+            AppExecutors.get().execute(() -> {
+                int manifestVersion = manager.manifestVersion();
+                if (manifestVersion <= 0) return;
+                boolean outdated = !String.valueOf(manifestVersion).equals(version);
+                activity.runOnUiThread(() -> {
+                    if (autoCaptchaPane != null) autoCaptchaPane.setAssetsOutdated(outdated);
+                });
+            });
+        } else {
+            autoCaptchaPane.setAssetsOutdated(false);
+        }
     }
 
     private String solverStageText(int stage) {

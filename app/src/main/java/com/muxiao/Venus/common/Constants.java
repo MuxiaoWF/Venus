@@ -148,8 +148,12 @@ public class Constants {
         public static final String SKLAND_LOGIN_URL = "https://user.hypergryph.com/login";
         public static final String SKLAND_COOKIE_URL = "https://web-api.hypergryph.com/account/info/hg";
 
-        /** 自动打码组件清单，换源只改这里。 */
+        /** 自动打码组件清单：主源 + jsDelivr + GitHub Raw 依次回落（与 ADB 二进制同模式），全挂再用内置清单。 */
         public static final String SOLVER_MANIFEST_URL = "https://muxiaowf.top/api/geetest_solver_manifest.json";
+        public static final String SOLVER_MANIFEST_URL_FALLBACK =
+                "https://cdn.jsdelivr.net/gh/MuxiaoWF/Venus@main/app/src/main/assets/_solver/geetest_solver_manifest.json";
+        public static final String SOLVER_MANIFEST_URL_FALLBACK2 =
+                "https://raw.githubusercontent.com/MuxiaoWF/Venus/main/app/src/main/assets/_solver/geetest_solver_manifest.json";
 
         // ADB 无线调试客户端二进制（原神/绝区零抽卡链接 ADB 抓取）：按 ABI 分别下载，
         // 首次使用 AdbGachaCapture 时按需拉取，APK 零增量。三源依次回落，任何一个成功即算成功。

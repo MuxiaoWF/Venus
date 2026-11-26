@@ -149,6 +149,13 @@
             android:name=".Link.AdbPairingReplyReceiver"
             android:exported="false" />
 
+        <!-- 自动打码端到端自检（仅 debug 生效）：无 intent-filter，外部只能显式组件投递；
+             exported 仅供 adb shell 投递，release 包内 onReceive 直接 no-op -->
+        <receiver
+            android:name=".Home.CaptchaSelfCheck"
+            android:exported="true"
+            tools:ignore="ExportedReceiver" />
+
         <!-- 任务状态小组件 -->
         <receiver
             android:name=".widget.TaskWidgetProvider"

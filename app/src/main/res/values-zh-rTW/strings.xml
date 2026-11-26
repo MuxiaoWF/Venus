@@ -467,6 +467,7 @@
     <string name="captcha_suspend_title">需要人機驗證</string>
     <string name="captcha_suspend_content">以下任務等待驗證，點擊完成：%s</string>
     <string name="captcha_challenge_failed">無法取得人機驗證挑戰，請稍後重試</string>
+    <string name="captcha_auto_solving">正在自動識別驗證碼，請稍候…</string>
     <string name="geetest_ui_init_failed">驗證碼控件載入失敗，請重試；若持續失敗請更新應用</string>
 
     <!-- 任務執行器 -->
@@ -628,6 +629,7 @@
     <string name="auto_captcha_up_to_date_fmt">%1$s 已是最新</string>
     <string name="auto_captcha_assets_partial_fmt">%1$s 已安裝（缺 native 執行庫，請更新組件清單）</string>
     <string name="auto_captcha_assets_missing">未安裝（需先下載）</string>
+    <string name="auto_captcha_assets_outdated">元件版本過期，點「更新元件」重新下載後自動打碼才能生效</string>
     <string name="auto_captcha_assets_failed">安裝失敗，已保留舊版本</string>
     <string name="auto_captcha_download">下載 / 更新識別組件</string>
     <string name="auto_captcha_cancel">取消下載</string>

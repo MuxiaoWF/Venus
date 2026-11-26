@@ -11,6 +11,7 @@ import com.muxiao.Venus.common.Logger;
 import com.muxiao.Venus.common.OrtLoader;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -57,19 +58,28 @@ public final class NineGridSolver {
     @Nullable
     public static List<String> answer(Context context, byte[] picBytes) {
         try {
+            if (com.muxiao.Venus.BuildConfig.DEBUG) {
+                // 自检诊断：落盘最近一张验证码原图，供 adb pull 比对布局
+                File dbg = new File(OrtLoader.baseDir(context), "debug_last_nine.jpg");
+                try (FileOutputStream out = new FileOutputStream(dbg)) {
+                    out.write(picBytes);
+                } catch (Exception ignored) {
+                }
+            }
             Bitmap src = BitmapFactory.decodeByteArray(picBytes, 0, picBytes.length);
             if (src == null) return null;
-            // 坐标按实际尺寸等比缩放（极验正常下发 344×344，防御性处理其他尺寸）
-            float sx = src.getWidth() / (float) SRC_SIZE;
-            float sy = src.getHeight() / (float) SRC_SIZE;
+            // 布局：344×344 九宫格在上，底部再接一条 ~40px 的 hint 简笔画（整图 344×384）。
+            // 缩放必须按宽度等比——按高度算会把 hint 的 y 推出图外，截成 1 像素废图
+            float scale = src.getWidth() / (float) SRC_SIZE;
+            int gridH = Math.round(SRC_SIZE * scale);
 
-            Bitmap hint = crop(src, Math.round(2 * sx), Math.round(344 * sy),
-                    Math.round(HINT_SIZE * sx), Math.round(HINT_SIZE * sy));
+            Bitmap hint = crop(src, Math.round(2 * scale), gridH,
+                    Math.round(HINT_SIZE * scale), Math.max(1, src.getHeight() - gridH));
             List<Bitmap> cells = new ArrayList<>(BATCH);
             for (int row : CELL_ORIGINS) {
                 for (int col : CELL_ORIGINS) {
-                    cells.add(crop(src, Math.round(col * sx), Math.round(row * sy),
-                            Math.round(CELL * sx), Math.round(CELL * sy)));
+                    cells.add(crop(src, Math.round(col * scale), Math.round(row * scale),
+                            Math.round(CELL * scale), Math.round(CELL * scale)));
                 }
             }
             if (src != hint && src != cells.get(0)) src.recycle();
@@ -82,6 +92,17 @@ public final class NineGridSolver {
             if (target < 0 || target >= CLASSES) return null;
 
             float[][] probs = softmax(inferCells(ort, cells));
+
+            if (com.muxiao.Venus.BuildConfig.DEBUG) {
+                // 自检诊断：每格 argmax 类别 + 置信度，判断 target 错还是模型整体失准
+                StringBuilder dbg = new StringBuilder("per-cell argmax: ");
+                for (float[] prob : probs) {
+                    dbg.append(argmax(prob)).append('(')
+                        .append(String.format(java.util.Locale.US, "%.2f", prob[argmax(prob)]))
+                        .append(") ");
+                }
+                Logger.debug(TAG, dbg + "target=" + target);
+            }
 
             List<Integer> selected = selectByArgmax(probs, target);
             if (selected.isEmpty()) {
