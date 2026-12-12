@@ -20,7 +20,7 @@
     <string name="background_running_desc">Shows a background running button for signing in and sending notifications while the app is in the background (limited utility)</string>
     <string name="bbs_daily_tip">Select one community shared by all accounts (e.g., Da Bieye), or have each account follow the same community first</string>
     <string name="bengyuanling">Honkai: Twine Anima</string>
-    <string name="xingbugudi">Xingbugudi</string>
+    <string name="xingbugudi">Petit Planet</string>
     <string name="cache">Cache</string>
     <string name="cancel_task">Cancel Task</string>
     <string name="retry_failed_tasks">Retry Failed Tasks</string>

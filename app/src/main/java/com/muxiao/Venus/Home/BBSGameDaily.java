@@ -25,7 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * 游戏每日签到（原神/星铁/绝区零/崩坏3等）。国服：刷新 CookieToken → 取账号列表 → 遍历签到（支持验证码）；
+ * 游戏每日签到（原神/星铁/绝区零/星布谷地/崩坏3等）。国服：刷新 CookieToken → 取账号列表 → 遍历签到（支持验证码）；
  * 国际服：直接调海外签到 API（无验证码、无账号列表）。
  *
  * <p>响应读取统一走 {@link JsonAccess}（缺字段返回兜底值），避免风控/登录态失效时的残缺 JSON 直接 NPE。
@@ -118,6 +118,11 @@ public class BBSGameDaily {
                     cookies.put("Referer", Constants.Urls.ORIGIN_REFERER_URL);
                     cookies.put("X-Rpc-Signgame", "zzz");
                     break;
+                case "星布谷地":
+                    // 上游 Planet 类：Origin=act.mihoyo.com + X-Rpc-Signgame=hyg
+                    cookies.put("Origin", Constants.Urls.ORIGIN_REFERER_URL);
+                    cookies.put("X-Rpc-Signgame", "hyg");
+                    break;
                 case "未定事件簿":
                     cookies.put("Referer", Constants.Urls.BBS_GAME_WD_REFERER_URL);
                     break;
@@ -148,12 +153,14 @@ public class BBSGameDaily {
         statusNotifier.notifyListeners(taskName() + " " + subject + message);
     }
 
-    /** 构建游戏登录类请求头：基础登录头 + 游戏 Cookie；原神/绝区零额外补 x-rpc-signgame。 */
+    /** 构建游戏登录类请求头：基础登录头 + 游戏 Cookie；原神/绝区零/星布谷地额外补 x-rpc-signgame。 */
     private Map<String, String> getGameLoginHeaders() {
         Map<String, String> gameLoginHeaders = headerManager.get_game_login_headers();
         gameLoginHeaders.putAll(cookies);
         if (gameName.equals("原神")) gameLoginHeaders.put("x-rpc-signgame", "hk4e");
         if (gameName.equals("绝区零")) gameLoginHeaders.put("x-rpc-signgame", "zzz");
+        // 国际服不进上面的构造器 switch，signgame 头必须在这里补（上游 OS 分支同样按 act_id 加 hyg）
+        if (gameName.equals("星布谷地")) gameLoginHeaders.put("x-rpc-signgame", "hyg");
         return gameLoginHeaders;
     }
 
@@ -331,6 +338,8 @@ public class BBSGameDaily {
                 rewards_api = MiHoYoBBSConstants.get_event_base_url(gameName) + "/home";
             } else if (gameName.equals("绝区零")) {
                 rewards_api = Constants.Urls.BBS_GAME_REWARDS_ZZZ_URL;
+            } else if (gameName.equals("星布谷地")) {
+                rewards_api = Constants.Urls.BBS_GAME_REWARDS_PLANET_URL;
             } else {
                 rewards_api = Constants.Urls.BBS_GAME_REWARDS_URL;
             }
@@ -384,6 +393,8 @@ public class BBSGameDaily {
             isSignApi = MiHoYoBBSConstants.get_event_base_url(gameName) + "/info";
         } else if (gameName.equals("绝区零")) {
             isSignApi = Constants.Urls.BBS_GAME_REWARDS_ZZZ_INFO_URL;
+        } else if (gameName.equals("星布谷地")) {
+            isSignApi = Constants.Urls.BBS_GAME_REWARDS_PLANET_INFO_URL;
         } else {
             isSignApi = Constants.Urls.BBS_GAME_REWARDS_INFO_URL;
         }
@@ -455,6 +466,8 @@ public class BBSGameDaily {
         }
         if (gameName.equals("绝区零")) {
             signApi = Constants.Urls.BBS_GAME_REWARDS_ZZZ_SIGN_URL;
+        } else if (gameName.equals("星布谷地")) {
+            signApi = Constants.Urls.BBS_GAME_REWARDS_PLANET_SIGN_URL;
         } else {
             signApi = Constants.Urls.BBS_GAME_REWARDS_SIGN_URL;
         }

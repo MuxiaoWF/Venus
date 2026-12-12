@@ -87,6 +87,7 @@ public class MiHoYoBBSConstants {
             case "未定事件簿": return context.getString(R.string.tears_of_themis);
             case "大别野": return context.getString(R.string.dabieye);
             case "崩坏因缘精灵": return context.getString(R.string.bengyuanling);
+            case "星布谷地": return context.getString(R.string.xingbugudi);
             default: return gameName;
         }
     }
@@ -146,6 +147,7 @@ public class MiHoYoBBSConstants {
     private static final String Genshin_act_id = "e202311201442471";
     private static final String TearsOfThemis_act_id = "e202202251749321";
     private static final String ZZZ_act_id = "e202406242138391";
+    private static final String Planet_act_id = "e202611241658231";
 
     // 国际服 act_id
     private static final String OS_Honkai2_act_id = "e202203291431091";
@@ -154,6 +156,7 @@ public class MiHoYoBBSConstants {
     private static final String OS_Genshin_act_id = "e202102251931481";
     private static final String OS_TearsOfThemis_act_id = "e202202281857121";
     private static final String OS_ZZZ_act_id = "e202406031448091";
+    private static final String OS_Planet_act_id = "e202611201450041";
 
     /** 国服游戏名 → 签到 act_id；无对应时返回 null。 */
     public static String name_to_act_id(String name) {
@@ -176,6 +179,8 @@ public class MiHoYoBBSConstants {
                     return OS_TearsOfThemis_act_id;
                 case "绝区零":
                     return OS_ZZZ_act_id;
+                case "星布谷地":
+                    return OS_Planet_act_id;
                 default:
                     return null;
             }
@@ -193,6 +198,8 @@ public class MiHoYoBBSConstants {
                 return TearsOfThemis_act_id;
             case "绝区零":
                 return ZZZ_act_id;
+            case "星布谷地":
+                return Planet_act_id;
             default:
                 return null;
         }
@@ -246,6 +253,8 @@ public class MiHoYoBBSConstants {
         put("星铁", "hkrpg_cn");
         put("绝区零", "nap_cn");
         put("崩坏因缘精灵", "hna_cn");
+        // 星布谷地绑定角色的 game_biz；上游修复提交将最初误写的 nap_cn 修正为 hyg_cn
+        put("星布谷地", "hyg_cn");
     }};
     private static final Map<String, String> name_to_game_id_os = new HashMap<>() {{
         put("崩坏2", "bh2_os");
@@ -254,6 +263,8 @@ public class MiHoYoBBSConstants {
         put("原神", "hk4e_global");
         put("星铁", "hkrpg_global");
         put("绝区零", "nap_global");
+        // 国际服签到不拉绑定角色列表，此处仅为 BBSGameDaily 构造器的非空校验提供占位 game_biz
+        put("星布谷地", "hyg_global");
     }};
 
 
@@ -288,6 +299,9 @@ public class MiHoYoBBSConstants {
                 return "开拓者";
             case "未定事件簿":
                 return "律师";
+            // 上游 fix 将最初的「探险家」修正为官方称呼「种星人」
+            case "星布谷地":
+                return "种星人";
             case "绝区零":
             default:
                 return "绳匠";
@@ -312,7 +326,8 @@ public class MiHoYoBBSConstants {
 
     /**
      * 国际服活动签到 API 基址（末尾不含斜杠）：各游戏域名与路径不同——原神 sg-hk4e-api/event/sol、
-     * 崩坏3 sg-public-api/event/mani、绝区零 sg-act-nap-api/event/luna/zzz/os、星铁（默认）sg-public-api/event/luna/os。
+     * 崩坏3 sg-public-api/event/mani、绝区零 sg-act-nap-api/event/luna/zzz/os、
+     * 星布谷地 sg-act-public-api/event/luna/hyg/os、星铁（默认）sg-public-api/event/luna/os。
      */
     public static String get_event_base_url(String gameName) {
         switch (gameName) {
@@ -322,6 +337,8 @@ public class MiHoYoBBSConstants {
                 return "https://sg-public-api.hoyolab.com/event/mani";
             case "绝区零":
                 return "https://sg-act-nap-api.hoyolab.com/event/luna/zzz/os";
+            case "星布谷地":
+                return "https://sg-act-public-api.hoyolab.com/event/luna/hyg/os";
             case "星铁":
             default:
                 return "https://sg-public-api.hoyolab.com/event/luna/os";

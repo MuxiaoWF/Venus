@@ -127,6 +127,39 @@ public class HomeFragment implements PageController {
      * 判断，只能 15 秒一次重排到本轮结束——用户盯着的其实不是验证，而是剩余任务的 2~9 秒风控延时。
      */
     private volatile boolean captchaSolvedInRound;
+    /**
+     * 本轮轮内补跑的验证归属账号。多账号都有验证码时会并发验证，单一 {@link #captchaSolutionUserId}
+     * 会被后一个账号覆盖——轮内补跑必须认准自己这一轮验的是谁，否则会误判 owner 不一致而直接 return，
+     * 既不补跑也不排续跑（表现为「验完了还停在待验证、要点一下才继续」）。
+     */
+    private volatile String captchaSolvedInRoundUser;
+
+    /**
+     * 已排入「验证码续跑 Worker」的账号与任务 id。Worker 跑完前运行形态保持 FOREGROUND，
+     * 避免「全部执行 / 后台执行」在米游币签到还没续跑完时就出现。
+     */
+    private volatile String pendingResumeUser;
+    private volatile long pendingResumeAt;
+    /**
+     * 续跑 Worker 迟迟没起来时的兜底：不能让运行按钮永远被占着。
+     * 取 60 秒——Worker 冷启动通常 &lt;10 秒，被「手动运行占用」挡回时是 15 秒一次重排；
+     * 超过这个时限还没动静就说明这一轮续跑根本不会发生（入队失败/被丢弃），应尽快放行运行入口。
+     */
+    private static final long PENDING_RESUME_TIMEOUT_MS = 60 * 1000L;
+    private final android.os.Handler uiHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Set<String> pendingResumeIds =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * 运行收尾复查：验证码回调 / 续跑 Worker 终态广播都可能丢失，定期回看一次才能保证按钮一定回来。
+     * 复查次数有上限（40 × 15s ≈ 10 分钟，大于验证在途的 5 分钟有效期与续跑的 2 分钟超时），
+     * 到点强制回空闲——运行按钮的「最终一致」比「再等一次」更重要。
+     */
+    private static final long ROUND_UI_RECHECK_MS = 15_000L;
+    private static final int ROUND_UI_RECHECK_MAX = 40;
+    private int roundUiRecheckCount;
+    private final Runnable roundUiRecheck = () -> maybeFinishRoundUi();
 
     /**
      * 挂起流程（取 API1 挑战 + 落库）正在执行。
@@ -178,9 +211,10 @@ public class HomeFragment implements PageController {
      */
     private volatile boolean batchRoundActive;
 
-    /** 回前台自愈的节流（见 {@link #maybeResumeCaptchaOnResume()}）：避免反复切页反复 REPLACE 续跑轮。 */
+    /** 回前台自愈的节流（见 {@link #maybeResumeCaptchaOnResume()}）：避免反复切页反复 REPLACE 续跑轮。按账号计，多账号不互相压制。 */
     private static final long AUTO_RESUME_THROTTLE_MS = 60_000L;
-    private volatile long lastAutoResumeAt;
+    private final Map<String, Long> lastAutoResumeAt =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public HomeFragment(MainActivity activity) {
         this.activity = activity;
@@ -291,8 +325,7 @@ public class HomeFragment implements PageController {
             // 本轮的运行账号必须在启动时刻钉死：任务跑着的时候用户可以从账号行切到别的账号，
             // 而验证码请求/凭证/状态桶都按账号隔离，后面任何一处读「当前展示账号」都会写错桶。
             final String runUser = viewModel.getCurrentUser();
-            captchaSolvedInRound = false;
-            captchaSolutionUserId = null;
+            resetCaptchaRoundState();
 
             runForegroundRound(runUser, null);
             };
@@ -384,8 +417,7 @@ public class HomeFragment implements PageController {
             // 同「运行签到」：把运行账号钉死，验证码与状态写入都不跟随展示账号漂移
             // 只补跑这批失败项：中断恢复时名单来自这里，不会顺带把已完成任务重跑一遍
             RunRecovery.start(context, java.util.Collections.singletonMap(onlyUser, failedIds));
-            captchaSolvedInRound = false;
-            captchaSolutionUserId = null;
+            resetCaptchaRoundState();
             runForegroundRound(onlyUser, failedIds);
         });
 
@@ -402,14 +434,27 @@ public class HomeFragment implements PageController {
                         controller.destroyButton();
                         controller.createUtils();
                     }
+                    // 取消是显式收口：清掉验证队列与续跑占位，否则运行形态会一直停在 FOREGROUND
+                    captchaQueue.clear();
+                    finishCaptchaAttempt();
+                    pendingResumeUser = null;
+                    pendingResumeAt = 0L;
+                    pendingResumeIds.clear();
                     notifier.notifyListeners(activity.getString(R.string.task_cancelled));
+                    // 任务线程可能早已结束（当前停在验证/续跑态），取消按钮本身就是终态出口：
+                    // 主动收口一次，不能指望轮末回调还会再来
+                    maybeFinishRoundUi();
+                    // 兜底强收：哪怕验证在途标记尚未复位（挂起请求线程仍在收尾），取消后也必须立刻还回按钮
+                    viewModel.setRunMode(HomeViewModel.RunMode.IDLE);
+                    viewModel.refreshTaskItems();
+                    refreshAggregate();
                 },
                 activity.getString(R.string.btn_continue_task)));
 
         // 点「未配置」任务项：直达设置页对应凭证抽屉（划线只提示不解决，这里补上后半程）
         root.setOnDisabledTaskClickListener(this::onDisabledTaskClick);
         // 点「待验证」任务项：重新拉起验证。通知是本页之外的唯一入口，被划掉后这条列表入口就是兜底
-        root.setOnCaptchaClickListener(this::performBackgroundCaptchaVerification);
+        root.setOnCaptchaClickListener(this::onCaptchaTaskClicked);
 
         root.setOnBackgroundClickListener(() -> {
             if (ForegroundTaskService.isRunning()) {
@@ -605,6 +650,39 @@ public class HomeFragment implements PageController {
         captchaInFlightChallenge = null;
     }
 
+    /**
+     * 点「待验证」行：按 task id 反查真正挂起它的账号。
+     *
+     * <p>不能无脑用当前展示账号：多账号都有验证码、用户快速切换时，列表重建可能比点击回调更早或更晚，
+     * 取错账号会把 verification 与 solution 写到别人桶里，原挂起账号只能靠再点一次才续跑。
+     */
+    private void onCaptchaTaskClicked(String taskId) {
+        String owner = resolveCaptchaOwner(taskId);
+        Logger.debug("VenusCaptcha", "captcha row clicked: task=" + taskId + ", owner=" + owner);
+        performBackgroundCaptchaVerificationFor(owner);
+    }
+
+    /** 反查挂起账号：当前账号 → 正在跑的账号 → 全量账号里带该待验证任务 / pending 的账号。 */
+    private String resolveCaptchaOwner(String taskId) {
+        String current = viewModel.getCurrentUser();
+        if (isCaptchaOwner(current, taskId)) return current;
+        if (runningRoundUser != null && !runningRoundUser.isEmpty()
+                && isCaptchaOwner(runningRoundUser, taskId)) return runningRoundUser;
+        if (userManager == null) userManager = new UserManager(activity);
+        for (String user : userManager.getAllUsernames()) {
+            if (isCaptchaOwner(user, taskId)) return user;
+        }
+        return current == null ? "" : current;
+    }
+
+    private boolean isCaptchaOwner(String user, String taskId) {
+        if (user == null || user.isEmpty()) return false;
+        CaptchaStore.Pending pending = CaptchaStore.getPending(activity, user);
+        if (pending != null && pending.taskIds().contains(taskId)) return true;
+        return TaskStatusManager.STATUS_WAITING_CAPTCHA.equals(
+                new TaskStatusManager(activity).getStatus(user, taskId));
+    }
+
     /** 为当前展示账号弹出验证。 */
     public void performBackgroundCaptchaVerification() {
         performBackgroundCaptchaVerificationFor(viewModel.getCurrentUser());
@@ -667,14 +745,29 @@ public class HomeFragment implements PageController {
                 runOnUi(() -> {
                     finishCaptchaAttempt();
                     if (outcome == AutoCaptchaSolver.SolveOutcome.SOLVED) {
-                        // 自动求解已排续跑：刷列表即可，人工框不必出现
+                        // 自动求解已排续跑：刷列表即可，人工框不必出现。
+                        // 它只带得到 pending 里第一份名单，这里补登记并挂看门狗，剩余挂起项仍会被续跑。
+                        java.util.List<String> autoIds = collectWaitingCaptchaIds(viewingUser);
+                        if (!autoIds.isEmpty()) {
+                            pendingResumeUser = viewingUser;
+                            pendingResumeAt = System.currentTimeMillis();
+                            pendingResumeIds.clear();
+                            pendingResumeIds.addAll(autoIds);
+                        }
                         viewModel.refreshTaskItems();
                         refreshAggregate();
                         finishQueuedCaptcha(viewingUser);
+                        scheduleCaptchaResumeWatchdog(viewingUser);
                     } else if (outcome == AutoCaptchaSolver.SolveOutcome.FAILED) {
-                        // 求解已消费原 challenge：刷新后再落人工，否则 SDK 复用旧 challenge 报网络错误
-                        CaptchaSuspension.refreshPendingChallenge(activity, viewingUser);
-                        performBackgroundCaptchaVerificationFor(viewingUser, true);
+                        // 求解已消费原 challenge：刷新后再落人工，否则 SDK 复用旧 challenge 报网络错误。
+                        // 刷新是一次同步网络请求，必须留在后台线程——在主线程调用必抛
+                        // NetworkOnMainThreadException，被 refreshPendingChallenge 的 catch 静默吞掉后
+                        // 旧 challenge 原样保留，人工框复用被消费的挑战，SDK 取图必报「网络不给力」
+                        //（release 包下该异常无任何日志痕迹，只能靠时序推断）。
+                        AppExecutors.get().execute(() -> {
+                            CaptchaSuspension.refreshPendingChallenge(activity, viewingUser);
+                            runOnUi(() -> performBackgroundCaptchaVerificationFor(viewingUser, true));
+                        });
                     } else if (outcome == AutoCaptchaSolver.SolveOutcome.IN_FLIGHT) {
                         tools.showCustomSnackbar(screenView, activity,
                                 activity.getString(R.string.captcha_auto_solving));
@@ -746,12 +839,18 @@ public class HomeFragment implements PageController {
                             // 用户要盯着「待验证」等完剩余任务（每款游戏 2~9 秒风控延时），而挂起的
                             // 这个任务自己早已抛异常结束。旧实现的 defer 走的正是这条慢路径。
                             captchaSolvedInRound = true;
-                            Logger.debug("VenusCaptcha", "round active, rerun in-round: " + resumeIds);
+                            // 记下「这一轮」验证的归属账号：多账号并发验证时全局 captchaSolutionUserId
+                            // 会被后一个账号覆盖，轮内补跑必须认准自己这份 solution 的主人。
+                            captchaSolvedInRoundUser = solveUserId;
+                            Logger.debug("VenusCaptcha", "round active, rerun in-round: " + resumeIds
+                                    + " (owner=" + solveUserId + ")");
                         } else {
                             resumeAfterCaptcha(solveUserId, resumeIds);
                         }
                         // 验证完成：出队并推进下一个
                         finishQueuedCaptcha(solveUserId);
+                        // 兜底：轮内补跑/即时续跑若撞上轮末竞态没落地，20 秒后仍在待验证就再排一次
+                        scheduleCaptchaResumeWatchdog(solveUserId);
                     }
 
                     @Override
@@ -881,7 +980,8 @@ public class HomeFragment implements PageController {
 
     /** 按队列顺序弹出下一个待验证账号（已有验证在途或挂起在途时不弹）。 */
     private void tryShowNextCaptcha() {
-        if (captchaInProgress || captchaSuspending) return;
+        // 用带有效期的判据：标记被卡死时也允许继续推进，否则后续账号的验证码再也弹不出来
+        if (isCaptchaInFlight()) return;
         String next = captchaQueue.peek();
         if (next == null || next.isEmpty()) return;
         Logger.debug("VenusCaptcha", "queue next: " + next + " (" + captchaQueue.size() + " waiting)");
@@ -896,6 +996,8 @@ public class HomeFragment implements PageController {
             if (captchaQueue.isEmpty() && screenView != null) viewModel.refreshTaskItems();
             refreshAggregate();
             tryShowNextCaptcha();
+            // 队列空、验证不在途、也没有待续跑项时，到这里才把运行按钮放回来
+            maybeFinishRoundUi();
         });
     }
 
@@ -906,47 +1008,46 @@ public class HomeFragment implements PageController {
      * 正在输的那次被轮末的收尾直接销毁（按钮消失、challenge 作废）——这正是「验证了却没继续」的来源。
      */
     private void handleRoundEndCaptcha(String runUser, Set<String> taskIds, Map<String, String> headers) {
-        // 先按「本轮运行账号」读验证结果，读不到再按 solution 的归属者读：验证期间切过账号时两者不同，
-        // 拿展示用户去读会得到 null，于是 ① 落空 → 落到 ④ 重新挂起，又弹一次验证框。
-        // runUser 由启动按钮在任务开始前钉死，不能在这里重读当前展示账号。
-        String userId = (runUser == null || runUser.isEmpty()) ? viewModel.getCurrentUser() : runUser;
-        boolean solved = CaptchaStore.getSolution(activity, userId) != null;
-        String solutionOwner = captchaSolutionUserId;
-        if (!solved && solutionOwner != null && !solutionOwner.isEmpty()
-                && !solutionOwner.equals(userId)
-                && CaptchaStore.getSolution(activity, solutionOwner) != null) {
-            userId = solutionOwner;
-            solved = true;
-        }
-        java.util.List<String> ids = mergeSuspendedIds(null, taskIds, userId);
-        if (ids.isEmpty()) return;
-        // ① 本轮真的验证完成了（挂起时会清掉旧 solution，此刻能读到就是这次的）：直接续跑
-        if (solved) {
+        // 本轮运行账号由启动按钮钉死，不能在这里重读当前展示账号；它的挂起项只按它自己的桶收口。
+        String runUserId = (runUser == null || runUser.isEmpty()) ? viewModel.getCurrentUser() : runUser;
+        java.util.List<String> runIds = mergeSuspendedIds(null, taskIds, runUserId);
+        if (runIds.isEmpty()) return;
+        // ① 本轮账号真的验证完成了：按自己的名单续跑，不把别的账号的 task id 混进来。
+        if (CaptchaStore.getSolution(activity, runUserId) != null) {
             // 验证成功时已经排过一次续跑：若那一轮已在执行（in_progress）或已经把目标项跑完
             // （completed），这里再 REPLACE 一次会取消正在跑的续跑轮、甚至让它重签到一遍。
-            // 只有目标项仍停在「待验证 / 待执行」时才补排。
-            if (!needsCaptchaResume(userId, ids)) {
-                Logger.debug("VenusCaptcha", "round end: resume already handled " + ids);
-                runOnUi(() -> viewModel.refreshTaskItems());
+            if (!needsCaptchaResume(runUserId, runIds)) {
+                Logger.debug("VenusCaptcha", "round end: resume already handled " + runIds);
                 return;
             }
-            Logger.debug("VenusCaptcha", "round end: solution ready, resume " + ids);
-            resumeAfterCaptcha(userId, ids);
+            Logger.debug("VenusCaptcha", "round end: solution ready, resume " + runIds);
+            resumeAfterCaptcha(runUserId, runIds);
             return;
         }
+        // 多账号并发验证时 solution 可能属于别的账号：按账号各自收口，绝不拿 A 的 ids 去 B 的桶续跑。
+        // 旧实现把 userId 改判成 solutionOwner，导致 A 仍停在待验证、B 却跑了一批不属于它的任务。
+        if (userManager == null) userManager = new UserManager(activity);
+        for (String other : userManager.getAllUsernames()) {
+            if (other.equals(runUserId)) continue;
+            if (CaptchaStore.getSolution(activity, other) == null) continue;
+            java.util.List<String> otherIds = collectWaitingCaptchaIds(other);
+            if (otherIds.isEmpty() || !needsCaptchaResume(other, otherIds)) continue;
+            Logger.debug("VenusCaptcha", "round end: resume other solved account " + other + " / " + otherIds);
+            resumeAfterCaptcha(other, otherIds);
+        }
         // ② 验证框还在屏上：用户在操作，轮末既不能销毁它，也不能重发挑战（换 challenge 会让手上这份作废）
-        if (captchaInProgress) {
+        if (isCaptchaInFlight()) {
             Logger.debug("VenusCaptcha", "round end: captcha in progress, leave it to the user");
             return;
         }
         // ③ pending 还在 = 验证框弹过、是用户自己关掉的：不再重弹（骚扰），保留它供列表/通知入口自行唤起
-        if (CaptchaStore.getPending(activity, userId) != null) {
+        if (CaptchaStore.getPending(activity, runUserId) != null) {
             Logger.debug("VenusCaptcha", "round end: pending kept, user dismissed the captcha");
             return;
         }
         // ④ 从未挂起成功（取挑战失败）：补一次，否则用户只能干等次日
         Logger.debug("VenusCaptcha", "round end: no captcha shown yet, opening it");
-        suspendAndShowCaptcha(userId, new java.util.LinkedHashSet<>(ids), headers);
+        suspendAndShowCaptcha(runUserId, new java.util.LinkedHashSet<>(runIds), headers);
     }
 
     /**
@@ -1028,12 +1129,41 @@ public class HomeFragment implements PageController {
             return;
         }
         Logger.debug("VenusCaptcha", "resume suspended tasks for " + userId + ": " + ids);
+        // 先记下续跑目标再入队：Worker 可能很快广播状态，晚记会漏掉完成事件、运行形态卡在 FOREGROUND
+        pendingResumeUser = userId;
+        pendingResumeAt = System.currentTimeMillis();
+        pendingResumeIds.clear();
+        pendingResumeIds.addAll(ids);
         // 必须带上验证归属的账号：Worker 若自行取「当前账号」，用户验证期间切过账号就会续跑到别人的桶
         DailyTaskScheduler.enqueueCaptchaResume(activity, userId, ids);
         runOnUi(() -> {
+            // 续跑 Worker 起来前先把形态占住，避免从自愈/通知入口进来时按钮先闪出来再消失
+            viewModel.setRunMode(HomeViewModel.RunMode.FOREGROUND);
             viewModel.refreshTaskItems();
             refreshAggregate();
+            // 无论从哪个入口进来（验证成功 / 看门狗 / 回前台自愈 / 列表点击），
+            // 只要占住了 FOREGROUND 就必须挂一条收尾复查：广播丢失或 Worker 被丢弃时，
+            // 由复查按持久层状态/超时把按钮还回来，不能指望某个调用方事后补一次 maybeFinishRoundUi。
+            scheduleRoundUiRecheck();
         });
+    }
+
+    /**
+     * 验证成功后的续跑看门狗：20 秒后目标仍在 {@code waiting_captcha} 且凭证还在，就再排一次续跑。
+     * 覆盖「成功回调恰好撞上轮末/队列竞态，轮内补跑没消费、即时 Worker 又被 REPLACE 掉」这类漏口，
+     * 避免状态永远停在待验证、必须用户再点一次。
+     */
+    private void scheduleCaptchaResumeWatchdog(String userId) {
+        if (userId == null || userId.isEmpty()) return;
+        uiHandler.postDelayed(() -> {
+            if (isCaptchaInFlight()) return;
+            if (CaptchaStore.getSolution(activity, userId) == null) return;
+            java.util.List<String> still = collectWaitingCaptchaIds(userId);
+            if (still.isEmpty() || !needsCaptchaResume(userId, still)) return;
+            Logger.debug("VenusCaptcha", "resume watchdog fires for " + userId + ": " + still);
+            resumeAfterCaptcha(userId, still);
+            maybeFinishRoundUi();
+        }, 20_000L);
     }
 
     /**
@@ -1050,12 +1180,15 @@ public class HomeFragment implements PageController {
     private void rerunSolvedCaptchaInRound(TaskExecutor taskExecutor, TaskSettings settings, String runUser) {
         if (!captchaSolvedInRound) return;
         captchaSolvedInRound = false;
+        String solvedUser = captchaSolvedInRoundUser;
+        captchaSolvedInRoundUser = null;
         String userId = (runUser == null || runUser.isEmpty()) ? viewModel.getCurrentUser() : runUser;
-        // 配置与 Executor 都是 runUser 的：验证结果若属于别的账号，绝对不能拿过来重跑这一份配置
-        if (captchaSolutionUserId != null && !captchaSolutionUserId.isEmpty()
-                && !captchaSolutionUserId.equals(userId)) {
-            Logger.debug("VenusCaptcha", "solution owner differs from round user, skip in-round rerun: "
-                    + captchaSolutionUserId + " vs " + userId);
+        // 配置与 Executor 都是 runUser 的：验证结果若属于别的账号，绝不能拿过来重跑这一份配置。
+        // 但也不能像旧实现那样直接 return——那样既没轮内补跑、也没排续跑，那个账号会永远停在「待验证」。
+        if (solvedUser != null && !solvedUser.isEmpty() && !solvedUser.equals(userId)) {
+            Logger.debug("VenusCaptcha", "solution owner differs from round user, resume its own tasks: "
+                    + solvedUser + " vs " + userId);
+            resumeAfterCaptcha(solvedUser, collectWaitingCaptchaIds(solvedUser));
             return;
         }
         if (CaptchaStore.getSolution(activity, userId) == null) return;
@@ -1097,6 +1230,8 @@ public class HomeFragment implements PageController {
             viewModel.refreshTaskItems();
             refreshAggregate();
         });
+        // 超时/失败已收敛为终态，没有验证在途时运行按钮可以恢复
+        maybeFinishRoundUi();
     }
 
     /**
@@ -1129,27 +1264,41 @@ public class HomeFragment implements PageController {
      * 还没处理，不该替他做决定）——避免与正常链路抢同一份状态。
      */
     private void maybeResumeCaptchaOnResume() {
-        if (captchaInProgress || captchaSuspending) return;
+        if (isCaptchaInFlight()) return;
         if (ForegroundTaskService.isRunning() || DailyTaskWorker.isRunning()) return;
-        String userId = viewModel.getCurrentUser();
-        if (userId == null || userId.isEmpty()) return;
-        // 只看当前账号的 pending：别的账号的待验证与本次自愈无关
-        if (CaptchaStore.getPending(activity, userId) != null) return;
-        java.util.List<String> ids = collectWaitingCaptchaIds(userId);
-        if (ids.isEmpty()) return;
-        if (CaptchaStore.getSolution(activity, userId) == null) {
-            // pending 已过期被清、也没有验证结果，且没有在途验证/运行轮次：这份「待验证」没人会再推进。
-            // 判为失败，让「重试失败任务」按钮出现，用户不必干等定时兜底或次日。标记后状态不再是
-            // waiting_captcha，下次 show() 不会再进来，天然幂等。
-            Logger.debug("VenusCaptcha", "onResume self-heal: captcha timed out, mark failed " + ids);
-            markCaptchaTasksFailed(userId, ids);
-            return;
-        }
+        // 当前展示账号只是候选之一：多账号时用户可能停在 B，而验完没续跑的是 A。
+        // 旧实现只看 currentUser，A 会一直卡在「待验证」直到用户切回去或再点一次。
+        if (userManager == null) userManager = new UserManager(activity);
+        java.util.List<String> candidates = new ArrayList<>();
+        String current = viewModel.getCurrentUser();
+        if (current != null && !current.isEmpty()) candidates.add(current);
+        for (String user : userManager.getAllUsernames())
+            if (!candidates.contains(user)) candidates.add(user);
+
         long now = System.currentTimeMillis();
-        if (now - lastAutoResumeAt < AUTO_RESUME_THROTTLE_MS) return;
-        lastAutoResumeAt = now;
-        Logger.debug("VenusCaptcha", "onResume self-heal: resume " + ids);
-        DailyTaskScheduler.enqueueCaptchaResume(activity, userId, ids);
+        for (String userId : candidates) {
+            // pending 还在说明用户尚未处理，不替他做决定
+            if (CaptchaStore.getPending(activity, userId) != null) continue;
+            java.util.List<String> ids = collectWaitingCaptchaIds(userId);
+            if (ids.isEmpty()) continue;
+            if (CaptchaStore.getSolution(activity, userId) == null) {
+                // pending 已过期被清、也没有验证结果，且没有在途验证/运行轮次：没人会再推进。
+                Logger.debug("VenusCaptcha", "onResume self-heal: captcha timed out, mark failed "
+                        + userId + " / " + ids);
+                markCaptchaTasksFailed(userId, ids);
+                continue;
+            }
+            // 该账号已经在续跑队列里：不要再重复 resumeAfterCaptcha——它会把 pendingResumeAt 重置，
+            // 等于无限延长 60 秒超时并把刚入队的 Worker 用 REPLACE 反复顶掉（表现为按钮一直占着）。
+            if (userId.equals(pendingResumeUser) && !pendingResumeIds.isEmpty()
+                    && now - pendingResumeAt <= PENDING_RESUME_TIMEOUT_MS) continue;
+            Long last = lastAutoResumeAt.get(userId);
+            if (last != null && now - last < AUTO_RESUME_THROTTLE_MS) continue;
+            lastAutoResumeAt.put(userId, now);
+            Logger.debug("VenusCaptcha", "onResume self-heal: resume " + userId + " / " + ids);
+            // 走 resumeAfterCaptcha 而非直接 enqueue：它会登记 pendingResume*，让运行按钮等到续跑完成才回来
+            resumeAfterCaptcha(userId, ids);
+        }
     }
 
     /**
@@ -1473,8 +1622,9 @@ public class HomeFragment implements PageController {
             @Override
             public void onReceive(Context context, Intent intent) {
                 boolean running = intent.getBooleanExtra(ForegroundTaskService.EXTRA_IS_RUNNING, false);
-                // 后台服务广播的状态变更：经 ViewModel 统一处理（FOREGROUND 期间不会被误改为 IDLE）
-                viewModel.applyBackgroundRunning(running);
+                // 后台服务广播的状态变更：经 ViewModel 统一处理（FOREGROUND 期间不会被误改为 IDLE）。
+                // 服务已停但首页还有验证码/续跑在收口时，仍按「占用中」对待，避免按钮提前回显。
+                viewModel.applyBackgroundRunning(running || isCaptchaRoundPending());
             }
         };
         IntentFilter filter = new IntentFilter(ForegroundTaskService.ACTION_TASK_STATE_CHANGED);
@@ -1482,7 +1632,18 @@ public class HomeFragment implements PageController {
                 context, taskStateReceiver, filter,
                 androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
         // show 对齐真实运行状态：前台线程是否存活 + 后台服务是否在跑（前台优先），并刷新后台按钮开关
-        viewModel.syncRunMode(isTaskRunning(), ForegroundTaskService.isRunning());
+        // 续跑 Worker 被取消/丢弃的兜底：超过时限且确实没有 Worker/服务在跑，就别再占着运行按钮
+        if (pendingResumeUser != null && !DailyTaskWorker.isRunning()
+                && !ForegroundTaskService.isRunning() && !isTaskRunning()
+                && System.currentTimeMillis() - pendingResumeAt > PENDING_RESUME_TIMEOUT_MS) {
+            Logger.debug("VenusCaptcha", "pending resume timed out, release ui: " + pendingResumeUser);
+            pendingResumeUser = null;
+            pendingResumeAt = 0L;
+            pendingResumeIds.clear();
+        }
+        // 验证码/续跑未收口也算「本轮仍占用」：否则从设置页/用户管理页切回来时，
+        // syncRunMode 会把 FOREGROUND 直接刷成 IDLE，运行按钮在待验证期间又冒出来。
+        viewModel.syncRunMode(isTaskRunning() || isCaptchaRoundPending(), ForegroundTaskService.isRunning());
 
         // 注册逐条状态广播接收器（仅本应用、RECEIVER_NOT_EXPORTED），让后台运行期间的状态实时回传列表
         taskStatusReceiver = new BroadcastReceiver() {
@@ -1500,6 +1661,17 @@ public class HomeFragment implements PageController {
                     // Worker/FGS 的进度来自广播；ViewModel 只在展示账号一致时发新快照，
                     // 而 chip 汇总所有账号——验完续跑时必须在这里独立刷新一次。
                     refreshAggregate();
+                    // 验证码续跑轮：目标项进入终态才算真完成，此时才允许运行按钮回显
+                    if (user != null && user.equals(pendingResumeUser)
+                            && (status == TaskItem.TaskStatus.COMPLETED
+                            || status == TaskItem.TaskStatus.ERROR)) {
+                        pendingResumeIds.remove(taskId);
+                        if (pendingResumeIds.isEmpty()) {
+                            pendingResumeUser = null;
+                            pendingResumeAt = 0L;
+                            maybeFinishRoundUi();
+                        }
+                    }
                 } catch (IllegalArgumentException ignored) {
                 }
             }
@@ -1570,6 +1742,8 @@ public class HomeFragment implements PageController {
         // Activity 销毁：本轮前台验证作废。若这里不复位，验证 UI 被拆掉而没有回调收尾时，
         // 单飞标记会一直为真，后续任务的验证码就永远弹不出来。
         finishCaptchaAttempt();
+        // 收尾复查是延迟任务：宿主页面已销毁，再跑只会拿着失效引用刷 UI
+        uiHandler.removeCallbacks(roundUiRecheck);
         screenView = null;
     }
 
@@ -1578,6 +1752,149 @@ public class HomeFragment implements PageController {
         // sRoundClosing：executeAll 已返回、只剩收尾，任务层面已经结束。语义是「有没有任务在执行」，
         // 不是「future 对象释放了没有」——轮末排的续跑轮会读这个值做并发防护，差这一步就会白等一次复查。
         return currentTaskFuture != null && !currentTaskFuture.isDone() && !sRoundClosing;
+    }
+
+    /**
+     * 任务线程已结束、但「本轮」还没真正收完：验证在途 / 续跑 Worker 还没跑完才算。
+     *
+     * <p>刻意<b>不</b>把持久层的 {@code waiting_captcha} 算进来：「有待验证的任务」是任务状态，不是
+     * 正在运行的活动。拿它阻塞运行按钮，只要有一条残留（验证中途被杀、用户关框后没再验证、
+     * 旧版本遗留）就会让「取消任务」永久留在屏上、其余按钮再也不出现——这正是修了两次又复发的根因。
+     * 待验证的推进交给自愈（{@link #maybeResumeCaptchaOnResume()}）与列表/通知入口。
+     */
+    private boolean isCaptchaRoundPending() {
+        if (isCaptchaInFlight()) return true;
+        return pendingResumeUser != null && !pendingResumeUser.isEmpty()
+                && !pendingResumeIds.isEmpty()
+                && System.currentTimeMillis() - pendingResumeAt <= PENDING_RESUME_TIMEOUT_MS;
+    }
+
+    /**
+     * 验证是否真的「在途」。
+     *
+     * <p>{@link #captchaInProgress} 只由成功/失败/关框/异常四条回调复位；控件被系统回收、Activity
+     * 重建时序错位、SDK 回调丢失等情况会让它永久为真，运行按钮就再也不回来。用 {@link
+     * #captchaStartedAt} 的有效期做自愈：宁可多放一次运行入口，也不能让界面永远卡在「取消任务」。
+     */
+    private boolean isCaptchaInFlight() {
+        if (captchaSuspending) return true;
+        if (!captchaInProgress) return false;
+        if (captchaStartedAt > 0
+                && System.currentTimeMillis() - captchaStartedAt > CAPTCHA_TRIGGER_TTL_MS) {
+            Logger.debug("VenusCaptcha", "captcha in flight expired, treat as finished");
+            finishCaptchaAttempt();
+            return false;
+        }
+        return true;
+    }
+
+    /** 新一轮开始：上一轮残留的验证队列/续跑占位全部作废，避免旧状态把新轮次判成「未收口」。 */
+    private void resetCaptchaRoundState() {
+        captchaQueue.clear();
+        finishCaptchaAttempt();
+        pendingResumeUser = null;
+        pendingResumeAt = 0L;
+        pendingResumeIds.clear();
+        captchaSolvedInRound = false;
+        captchaSolvedInRoundUser = null;
+        captchaSolutionUserId = null;
+        roundUiRecheckCount = 0;
+        uiHandler.removeCallbacks(roundUiRecheck);
+    }
+
+    /** 验证/续跑等出口调用：任务线程可能还在跑，保留运行态守卫。 */
+    private void maybeFinishRoundUi() {
+        maybeFinishRoundUi(false);
+    }
+
+    /**
+     * 所有任务/验证/续跑都收口后回 IDLE；由各完成出口调用，不在轮末无条件改形态。
+     *
+     * @param fromRoundEnd 轮末 finally 调用。此时 currentTaskFuture 还在 finally 里、isDone() 仍为 false，
+     *                     必须绕过运行态守卫，否则守卫会把这次唯一出口挡掉、运行按钮永远回不来。
+     */
+    private void maybeFinishRoundUi(boolean fromRoundEnd) {
+        runOnUi(() -> {
+            try {
+                finishRoundUiLocked(fromRoundEnd);
+            } catch (Throwable t) {
+                // 判据里任何一个环节抛异常（配置读取、状态仓储、账号列表）都不能让「取消任务」永久挂住：
+                // 收尾是 UI 层兜底逻辑，失败时按空闲处理，用户最多再点一次运行。
+                Logger.debug("VenusCaptcha", "finish round ui failed, force idle: " + t);
+                pendingResumeUser = null;
+                pendingResumeAt = 0L;
+                pendingResumeIds.clear();
+                viewModel.setRunMode(HomeViewModel.RunMode.IDLE);
+                viewModel.refreshTaskItems();
+                refreshAggregate();
+            }
+        });
+    }
+
+    /** 主线程执行的实际收口判定（{@link #maybeFinishRoundUi(boolean)} 的 try 内容）。 */
+    private void finishRoundUiLocked(boolean fromRoundEnd) {
+        // 续跑 Worker 被取消/丢弃的兜底：不能让运行按钮被永久占用。
+        // 不要求 Worker 必须处于空闲：Worker 卡住/拖尾时同样要能按超时放行，否则「取消任务」会一直被占着。
+        if (pendingResumeUser != null && !pendingResumeIds.isEmpty()
+                && !ForegroundTaskService.isRunning()
+                && !isTaskRunning()
+                && System.currentTimeMillis() - pendingResumeAt > PENDING_RESUME_TIMEOUT_MS) {
+            Logger.debug("VenusCaptcha", "pending resume timed out, release ui: " + pendingResumeUser);
+            pendingResumeUser = null;
+            pendingResumeAt = 0L;
+            pendingResumeIds.clear();
+        }
+        if (!fromRoundEnd && isTaskRunning()) return;
+        // 续跑是否真的收口：终态广播可能丢（Worker 被取消、进程被杀、名单里全是已关闭任务），
+        // 直接看持久层——名单里的项都已离开「待验证/待执行」就等于跑完了，不必等超时，
+        // 也不必等 Worker 自己退出（广播到达时 Worker 仍在 doWork 里，不能因此把按钮继续占着）。
+        if (pendingResumeUser != null && !pendingResumeIds.isEmpty()
+                && !needsCaptchaResume(pendingResumeUser, new ArrayList<>(pendingResumeIds))) {
+            Logger.debug("VenusCaptcha", "pending resume settled by status, release ui: " + pendingResumeUser);
+            pendingResumeUser = null;
+            pendingResumeAt = 0L;
+            pendingResumeIds.clear();
+        }
+        if (isCaptchaRoundPending()) {
+            // 验证在途：等成功/失败/关框回调，另有 {@link #CAPTCHA_TRIGGER_TTL_MS} 超时自愈。
+            // 续跑排队：等 Worker 终态广播，另有 60 秒超时。
+            // 两条都可能丢事件，统一靠定期复查兜住——但次数有上限，绝不允许无限期占着按钮。
+            boolean busy = ForegroundTaskService.isRunning() || DailyTaskWorker.isRunning();
+            if (!busy && !isCaptchaInFlight()) maybeResumeCaptchaOnResume();
+            scheduleRoundUiRecheck();
+            return;
+        }
+        if (ForegroundTaskService.isRunning()) {
+            // 后台服务在跑：形态由服务广播（applyBackgroundRunning）收口
+            scheduleRoundUiRecheck();
+            return;
+        }
+        roundUiRecheckCount = 0;
+        uiHandler.removeCallbacks(roundUiRecheck);
+        viewModel.setRunMode(HomeViewModel.RunMode.IDLE);
+        viewModel.refreshTaskItems();
+        refreshAggregate();
+    }
+
+    /**
+     * 收口复查：验证回调 / 续跑终态可能丢失，定期回看一次。
+     * 次数有上限（{@link #ROUND_UI_RECHECK_MAX}）——宁可提前放行运行入口，也不让按钮被无限期占住。
+     */
+    private void scheduleRoundUiRecheck() {
+        if (roundUiRecheckCount >= ROUND_UI_RECHECK_MAX) {
+            Logger.debug("VenusCaptcha", "round ui recheck limit reached, force idle");
+            pendingResumeUser = null;
+            pendingResumeAt = 0L;
+            pendingResumeIds.clear();
+            roundUiRecheckCount = 0;
+            viewModel.setRunMode(HomeViewModel.RunMode.IDLE);
+            viewModel.refreshTaskItems();
+            refreshAggregate();
+            return;
+        }
+        roundUiRecheckCount++;
+        uiHandler.removeCallbacks(roundUiRecheck);
+        uiHandler.postDelayed(roundUiRecheck, ROUND_UI_RECHECK_MS);
     }
 
     /**
@@ -1620,8 +1937,7 @@ public class HomeFragment implements PageController {
         }
         RunRecovery.start(activity, snapshotTargets);
         batchRoundActive = true;
-        captchaSolvedInRound = false;
-        captchaSolutionUserId = null;
+        resetCaptchaRoundState();
         viewModel.beginRun();
         viewModel.setRunMode(HomeViewModel.RunMode.FOREGROUND);
         viewModel.refreshTaskItems();
@@ -1644,11 +1960,13 @@ public class HomeFragment implements PageController {
                             controller.createUtils();
                         }
                         viewModel.refreshBgFeatureEnabled();
-                        viewModel.setRunMode(HomeViewModel.RunMode.IDLE);
                         viewModel.refreshTaskItems();
                         refreshAggregate();
+                        // 验证队列/续跑 Worker 未收口前不回 IDLE，运行按钮继续隐藏
                     });
                 } finally {
+                    // 与单账号轮一致：轮末收口放 finally，避免收尾中途抛异常时运行形态永久停在 FOREGROUND
+                    maybeFinishRoundUi(true);
                     sRoundClosing = false;
                     // 整批已收口（含取消），撤销中断快照
                     RunRecovery.finish(activity);
@@ -1700,6 +2018,7 @@ public class HomeFragment implements PageController {
                 // 本轮结束：残留的「轮内补跑」标记作废（竞态下 executeAll 已返回、补跑没赶上），
                 // 轮末收口会照常兜底排续跑，不会漏
                 captchaSolvedInRound = false;
+                captchaSolvedInRoundUser = null;
                 try {
                     boolean captchaPending = !captchaTaskIds.isEmpty();
                     // 回到空闲态：按钮恢复由 UiState 派生；重建列表清除 RETAINED、恢复持久层原状。
@@ -1711,16 +2030,25 @@ public class HomeFragment implements PageController {
                             controller.createUtils();
                         }
                         viewModel.refreshBgFeatureEnabled();
-                        viewModel.setRunMode(HomeViewModel.RunMode.IDLE);
                         viewModel.refreshTaskItems();
+                        // 不在这里无条件切 IDLE：验证码还在屏上 / 续跑 Worker 还没跑完时
+                        // 「全部执行 / 后台执行」必须继续隐藏，等各完成出口调 maybeFinishRoundUi。
                     });
                     // 用户主动取消时不弹验证：挂起项留在「待验证」，下次运行会自然重试
-                    if (captchaPending && !isTaskCancelled())
+                    if (captchaPending && !isTaskCancelled()) {
                         handleRoundEndCaptcha(runUser, captchaTaskIds, captchaHeaders.get());
-                    else if (captchaPending)
+                    } else if (captchaPending) {
                         Logger.debug("VenusCaptcha", "skip showing captcha: task cancelled");
+                        runOnUi(() -> {
+                            controller.destroyButton();
+                            controller.createUtils();
+                        });
+                    }
                 } finally {
                     // 这几步必须在 finally 里：上面任何一步抛异常都不能留下「永久收尾中」或「永久静音」
+                    // 轮末收口也放 finally：handleRoundEndCaptcha 等任一步抛异常时，若跳过这里，
+                    // 运行形态会永远停在 FOREGROUND（界面只剩「取消任务」按钮）
+                    maybeFinishRoundUi(true);
                     sRoundClosing = false;
                     // 本轮已收口（含取消），撤销中断快照，下次启动不再补跑
                     RunRecovery.finish(activity);

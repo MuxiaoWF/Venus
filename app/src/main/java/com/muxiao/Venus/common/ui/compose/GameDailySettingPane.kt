@@ -14,7 +14,7 @@ import com.muxiao.Venus.R
 
 /**
  * 游戏签到勾选顺序（与 Java 侧 `gameDailyBindings` 的下标契约一致，改顺序须同步 SettingsFragment）。
- * 末两位（崩坏2 / 未定事件簿）在国际服不可用，由 `setChipVisible` 隐藏。
+ * 第 5、6 位（崩坏2 / 未定事件簿）在国际服不可用，由 `setChipVisible` 隐藏；星布谷地追加在末尾，双服均可用。
  */
 private val GAME_CHIP_LABEL_RES = intArrayOf(
     R.string.genshin_impact,
@@ -23,6 +23,7 @@ private val GAME_CHIP_LABEL_RES = intArrayOf(
     R.string.honkai_impact_3,
     R.string.honkai_impact_2,
     R.string.tears_of_themis,
+    R.string.xingbugudi,
 )
 
 /** 国际服不支持的游戏签到下标。 */
@@ -30,9 +31,9 @@ const val GAME_CHIP_INDEX_HR2 = 4
 const val GAME_CHIP_INDEX_WEIDING = 5
 
 /**
- * 设置页「游戏签到」抽屉内容：启用开关 + 6 个多选 FilterChip。
+ * 设置页「游戏签到」抽屉内容：启用开关 + 7 个多选 FilterChip。
  *
- * @param chipChecked 各游戏勾选态（长度 6，顺序见 [GAME_CHIP_LABEL_RES]）
+ * @param chipChecked 各游戏勾选态（长度 7，顺序见 [GAME_CHIP_LABEL_RES]）
  * @param chipsEnabled 整组 Chip 是否可点
  */
 @Composable

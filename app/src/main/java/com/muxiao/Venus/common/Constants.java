@@ -100,6 +100,10 @@ public class Constants {
         public static final String BBS_GAME_REWARDS_ZZZ_URL = "https://act-nap-api.mihoyo.com/event/luna/zzz/home";
         public static final String BBS_GAME_REWARDS_ZZZ_INFO_URL = "https://act-nap-api.mihoyo.com/event/luna/zzz/info";
         public static final String BBS_GAME_REWARDS_ZZZ_SIGN_URL = "https://act-nap-api.mihoyo.com/event/luna/zzz/sign";
+        // 星布谷地：与绝区零不同，走通用 api-takumi 域下的 /event/luna/hyg/*（对齐上游 setting.py）
+        public static final String BBS_GAME_REWARDS_PLANET_URL = BASE_URL + "/event/luna/hyg/home";
+        public static final String BBS_GAME_REWARDS_PLANET_INFO_URL = BASE_URL + "/event/luna/hyg/info";
+        public static final String BBS_GAME_REWARDS_PLANET_SIGN_URL = BASE_URL + "/event/luna/hyg/sign";
         public static final String BBS_GAME_REWARDS_URL = BASE_URL + "/event/luna/home";
         public static final String BBS_GAME_REWARDS_INFO_URL = BASE_URL + "/event/luna/info";
         public static final String BBS_GAME_REWARDS_SIGN_URL = BASE_URL + "/event/luna/sign";
@@ -175,10 +179,16 @@ public class Constants {
                 "https://raw.githubusercontent.com/MuxiaoWF/Venus/main/app/src/main/assets/_adb/arm64-v8a/libadb.bin";
         public static final String ADB_BIN_URL_ARMEABI_FALLBACK2 =
                 "https://raw.githubusercontent.com/MuxiaoWF/Venus/main/app/src/main/assets/_adb/armeabi-v7a/libadb.bin";
-        public static final String GEETEST_GETTYPE_URL = "https://api.geetest.com/gettype.php";
-        public static final String GEETEST_GET_URL = "https://api.geetest.com/get.php";
-        public static final String GEETEST_AJAX_URL = "https://api.geetest.com/ajax.php";
+        /** 极验取图/提交答案的 API 主机。 */
         public static final String GEETEST_API_SERVER = "https://api.geevisit.com";
+        /**
+         * 极验注册段（gettype.php/get.php/ajax.php）可用主机，依次回落——同一后端的多入口，SDK 同样在
+         * 多端点间切换。回落同时覆盖两类失败：网络层失败（DNS 污染/单域名被墙）与
+         * 「HTTP 200 但拒绝下发 c/s」的风控拒绝（不同入口的出口 IP 打分可能不同）。
+         */
+        public static final String[] GEETEST_REGISTER_HOSTS = {
+                "https://api.geetest.com", GEETEST_API_SERVER, "https://apiv6.geetest.com"
+        };
     }
 
     public static class Prefs {

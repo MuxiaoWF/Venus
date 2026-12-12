@@ -1381,7 +1381,7 @@ public class SettingsFragment implements PageController {
         int enabled = 0;
         for (String game : TaskProfileStore.GAME_SIGN_ORDER) {
             // 国际服没有崩坏2 / 未定事件簿的签到活动（chip 已隐藏）：分子分母都要排除，
-            // 否则会显示「6/6 已开启」而界面上只有 4 个 chip
+            // 否则会显示「N/N 已开启」而界面上少两个 chip
             if (oversea && (TaskProfileStore.GAME_HR2.equals(game)
                     || TaskProfileStore.GAME_WEIDING.equals(game))) continue;
             total++;

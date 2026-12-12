@@ -68,7 +68,7 @@ public final class TaskProfileStore {
     };
     /** 游戏签到：顺序同上，对应 {@code GAME_CHIP_LABEL_RES}。 */
     public static final String[] GAME_SIGN_ORDER = {
-            "原神", "绝区零", "星铁", "崩坏3", "崩坏2", "未定事件簿",
+            "原神", "绝区零", "星铁", "崩坏3", "崩坏2", "未定事件簿", "星布谷地",
     };
     /** 云游戏：顺序同上，对应 {@code CLOUD_GAME_CHIP_LABEL_RES}。 */
     public static final String[] CLOUD_GAME_ORDER = {

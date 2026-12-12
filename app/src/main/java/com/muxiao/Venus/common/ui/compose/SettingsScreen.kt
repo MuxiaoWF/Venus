@@ -240,8 +240,9 @@ fun SettingsScreen(
             VenusDivider()
             SettingsCardItem(notification)
             VenusDivider()
-            SettingsCardItem(autoCaptcha)
-            VenusDivider()
+            // 自动打码入口暂时隐藏：求解链与开关状态全部保留，恢复时取消下面两行注释即可还原原布局
+            // SettingsCardItem(autoCaptcha)
+            // VenusDivider()
 
             SectionLabel(
                 text = stringResource(R.string.section_other),

@@ -214,7 +214,7 @@ fun HomeScreen(
     onBackgroundClick: () -> Unit,
     onViewLog: () -> Unit,
     onDisabledTaskClick: (String) -> Unit,
-    onCaptchaClick: () -> Unit,
+    onCaptchaClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val textStyles = LocalVenusTextStyles.current
@@ -438,7 +438,7 @@ fun HomeScreen(
                     // 未配置 → 对应凭证抽屉；待验证 → 重新拉起人机验证（否则验证码入口只有一条通知，
                     // 通知被划掉后用户就再没有地方能唤起验证，只能干等次日）
                     onClick = {
-                        if (task.status == TASK_WAITING_CAPTCHA) onCaptchaClick()
+                        if (task.status == TASK_WAITING_CAPTCHA) onCaptchaClick(task.id)
                         else onDisabledTaskClick(task.id)
                     },
                     modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
@@ -1026,7 +1026,7 @@ class HomeScreenView(context: Context) : AbstractComposeView(context) {
     private var onBackgroundClickListener: Runnable? = null
     private var onViewLogListener: Runnable? = null
     private var onDisabledTaskClickListener: TaskNameConsumer? = null
-    private var onCaptchaClickListener: Runnable? = null
+    private var onCaptchaClickListener: TaskNameConsumer? = null
 
     @Composable
     override fun Content() {
@@ -1044,7 +1044,7 @@ class HomeScreenView(context: Context) : AbstractComposeView(context) {
                 onBackgroundClick = { onBackgroundClickListener?.run() },
                 onViewLog = { onViewLogListener?.run() },
                 onDisabledTaskClick = { onDisabledTaskClickListener?.accept(it) },
-                onCaptchaClick = { onCaptchaClickListener?.run() },
+                onCaptchaClick = { taskId -> onCaptchaClickListener?.accept(taskId) },
             )
         }
     }
@@ -1054,8 +1054,8 @@ class HomeScreenView(context: Context) : AbstractComposeView(context) {
         onDisabledTaskClickListener = listener
     }
 
-    /** 点击「待验证」任务项：重新拉起人机验证（通知之外的第二入口）。 */
-    fun setOnCaptchaClickListener(listener: Runnable?) {
+    /** 点击「待验证」任务项：回传稳定 task id，由 Java 侧反查真正挂起该任务的账号（通知之外的第二入口）。 */
+    fun setOnCaptchaClickListener(listener: TaskNameConsumer?) {
         onCaptchaClickListener = listener
     }
 

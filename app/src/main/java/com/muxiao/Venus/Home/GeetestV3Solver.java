@@ -166,10 +166,18 @@ public final class GeetestV3Solver {
     private JsonObject getType() {
         Map<String, String> params = single("gt", gt);
         params.put("callback", callback());
-        String resp = sendGetRequest(Constants.Urls.GEETEST_GETTYPE_URL, uaHeaders(), params);
-        JsonObject data = parseJsonp(resp);
-        if (data == null) throw new IllegalStateException("gettype returned no data");
-        return data;
+        Exception last = null;
+        for (String host : Constants.Urls.GEETEST_REGISTER_HOSTS) {
+            try {
+                JsonObject data = parseJsonp(sendGetRequest(host + "/gettype.php", uaHeaders(), params));
+                if (data != null) return data;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw new IllegalStateException("gettype returned no data on all "
+                + Constants.Urls.GEETEST_REGISTER_HOSTS.length + " hosts"
+                + (last != null ? ": " + describe(last) : ""));
     }
 
     private void getCS(JsonObject typeData) throws Exception {
@@ -196,13 +204,23 @@ public final class GeetestV3Solver {
         params.put("client_type", "web");
         params.put("callback", callback());
         params.put("w", encode(aesEncrypt(payload.toString())) + encKey);
-        String resp = sendGetRequest(Constants.Urls.GEETEST_GET_URL, uaHeaders(), params);
-        JsonObject data = parseJsonp(resp);
-        if (data == null || !data.has("c") || !data.has("s"))
-            throw new IllegalStateException("get.php returned no c/s");
-        c = new ArrayList<>();
-        for (JsonElement el : data.getAsJsonArray("c")) c.add(el.getAsDouble());
-        s = data.get("s").getAsString();
+        // 逐主机回落：网络失败与「200 但无 c/s 的风控拒绝」都换下一个入口重试
+        Exception last = null;
+        for (String host : Constants.Urls.GEETEST_REGISTER_HOSTS) {
+            try {
+                JsonObject data = parseJsonp(sendGetRequest(host + "/get.php", uaHeaders(), params));
+                if (data == null || !data.has("c") || !data.has("s")) continue;
+                c = new ArrayList<>();
+                for (JsonElement el : data.getAsJsonArray("c")) c.add(el.getAsDouble());
+                s = data.get("s").getAsString();
+                return;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw new IllegalStateException("get.php returned no c/s on all "
+                + Constants.Urls.GEETEST_REGISTER_HOSTS.length + " hosts"
+                + (last != null ? ": " + describe(last) : ""));
     }
 
     private void ajaxFullpage() throws Exception {
@@ -231,7 +249,17 @@ public final class GeetestV3Solver {
         params.put("client_type", "web");
         params.put("callback", callback());
         params.put("w", encode(aesEncrypt(payload.toString())));
-        sendGetRequest(Constants.Urls.GEETEST_AJAX_URL, uaHeaders(), params);
+        Exception last = null;
+        for (String host : Constants.Urls.GEETEST_REGISTER_HOSTS) {
+            try {
+                sendGetRequest(host + "/ajax.php", uaHeaders(), params);
+                return;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw new IllegalStateException("fullpage ajax failed on all "
+                + Constants.Urls.GEETEST_REGISTER_HOSTS.length + " hosts: " + describe(last));
     }
 
     private String[] getPic() {

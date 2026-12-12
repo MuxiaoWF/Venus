@@ -79,9 +79,15 @@ public final class AutoCaptchaSolver {
 
             boolean oversea = new UserManager(context).isOversea(userId);
             GeetestV3Solver.AnswerProvider provider = SolverInference.provider(context);
+            // 失败轨迹：release 包 Logger.debug 被 R8 剔除，用户侧日志必须自带最后一次的死因，
+            // 否则「4 次尝试全挂却不知道死在 gettype/get.php 取图还是 API2」无从排查
+            String lastError = null;
+            String lastPicType = null;
             for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
                 GeetestV3Solver.Result result = GeetestV3Solver.solve(
                         pending.gt, pending.challenge, provider, 4000L);
+                lastError = result.error;
+                lastPicType = result.picType;
                 if (!result.success) {
                     Logger.debug(TAG_LOG, "auto-solve attempt " + attempt + " failed: " + result.error);
                     continue;
@@ -89,7 +95,8 @@ public final class AutoCaptchaSolver {
                 Map<String, String> code = Geetest.verifySecondPass(context, pending.headers,
                         pending.challenge, result.validate, oversea);
                 if (code == null) {
-                    Logger.debug(TAG_LOG, "auto-solve attempt " + attempt + ": API2 rejected validate");
+                    lastError = "API2 rejected validate";
+                    Logger.debug(TAG_LOG, "auto-solve attempt " + attempt + ": " + lastError);
                     continue;
                 }
                 // 与人工验证成功后的收口完全同口径：落 Solution、清 Pending、撤通知、排续跑
@@ -102,7 +109,8 @@ public final class AutoCaptchaSolver {
                 return SolveOutcome.SOLVED;
             }
             tools.writeLog(context, "captcha auto-solve failed after " + MAX_ATTEMPTS
-                    + " attempts (" + userId + "), fall back to manual");
+                    + " attempts (" + userId + "), picType=" + lastPicType
+                    + ", last error: " + lastError + ", fall back to manual");
             return SolveOutcome.FAILED;
         } finally {
             SOLVING_USERS.remove(userId);
