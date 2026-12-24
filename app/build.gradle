@@ -27,9 +27,9 @@ android {
         applicationId = "com.muxiao.Venus"
         minSdk = 24
         targetSdk = 37
-        compileSdkMinor = 1
-        versionCode = 12
-        versionName = "0.0.12"
+        compileSdkMinor = 2
+        versionCode = 13
+        versionName = "0.0.13"
 
         buildConfigField "int", "VERSION_CODE", "${defaultConfig.versionCode}"
         buildConfigField "String", "VERSION_NAME", "\"${defaultConfig.versionName}\""
